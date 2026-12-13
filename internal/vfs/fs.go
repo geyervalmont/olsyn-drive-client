@@ -526,9 +526,10 @@ const generatedRefresh = 30 * time.Second
 // indexFormat is bumped when entries gain something only a fresh listing
 // can fill in; folders are then listed again as they are used.
 // 2: generated files and folders.
+// 3: per-user capture hints on generated folders and their children.
 const (
 	metaIndexFormat = "index_format"
-	indexFormat     = "2"
+	indexFormat     = "3"
 )
 
 func (fs *FS) migrateIndex() error {
@@ -702,7 +703,9 @@ func (fs *FS) mergeNode(tx *index.Tx, n *driveapi.Node, parent string) error {
 	if err != nil && !errors.Is(err, index.ErrNotFound) {
 		return err
 	}
+	gen, generated := n.GeneratedInfo()
 	if ex != nil && fs.isPending(ex.ID) {
+		ex.Capture = generated && gen.WriteBack == "capture"
 		ex.CanWrite, ex.CanUpload, ex.CanDelete = n.Can.Write, n.Can.Upload, n.Can.Delete
 		ex.Sealed, ex.Managed = n.Sealed, n.IsManaged()
 		return tx.Put(ex)
@@ -726,7 +729,7 @@ func (fs *FS) mergeNode(tx *index.Tx, n *driveapi.Node, parent string) error {
 	}
 	e.CanWrite, e.CanUpload, e.CanDelete = n.Can.Write, n.Can.Upload, n.Can.Delete
 	e.Sealed, e.Managed = n.Sealed, n.IsManaged()
-	_, e.Generated = n.GeneratedInfo()
+	e.Generated, e.Capture = generated, generated && gen.WriteBack == "capture"
 	if e.IsDir() {
 		e.Size = 0
 	}
@@ -751,14 +754,27 @@ func (fs *FS) mergeNode(tx *index.Tx, n *driveapi.Node, parent string) error {
 
 // writable rules, checked locally so refusals are immediate.
 func canCreateIn(dir *index.Entry) bool {
+	if dir.Generated {
+		return false
+	}
 	return dir.ServerID == "" || dir.LocalOnly || (dir.CanUpload && !dir.Sealed)
 }
 
+func canCapture(e *index.Entry) bool {
+	return e.Generated && e.Capture && e.ServerID != "" && !e.Sealed && !e.Managed
+}
+
 func canModify(e *index.Entry) bool {
+	if e.Generated {
+		return !e.IsDir() && canCapture(e)
+	}
 	return e.ServerID == "" || e.LocalOnly || (!e.Sealed && !e.Managed && e.CanWrite)
 }
 
 func canRemove(e *index.Entry) bool {
+	if e.Generated {
+		return false
+	}
 	return e.ServerID == "" || e.LocalOnly || (!e.Sealed && !e.Managed && e.CanDelete)
 }
 
@@ -780,7 +796,7 @@ func (fs *FS) info(e *index.Entry) Info {
 	}
 	if e.IsDir() {
 		in.Size = 0
-		in.ReadOnly = !canCreateIn(e)
+		in.ReadOnly = !canCreateIn(e) && !canCapture(e)
 	} else {
 		in.ReadOnly = !canModify(e)
 		in.Offline = e.ContentKey == "" && e.Size > 0 && !fs.cache.IsComplete(e.VersionID)

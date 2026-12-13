@@ -124,6 +124,7 @@ func (fs *FS) adoptVersion(ctx context.Context, src, orig *index.Entry, displace
 		}
 		cur.ParentID, cur.Name, cur.LocalOnly = dst.ID, name, false
 		cur.ServerID, cur.VersionID = sid, ver
+		cur.Generated, cur.Capture = prev.Generated, prev.Capture
 		cur.CanWrite, cur.CanUpload, cur.CanDelete, cur.Sealed, cur.Managed = prev.CanWrite, prev.CanUpload, prev.CanDelete, prev.Sealed, prev.Managed
 		return tx.Put(cur)
 	})
@@ -148,6 +149,7 @@ func (fs *FS) adoptVersion(ctx context.Context, src, orig *index.Entry, displace
 		on.mu.Lock()
 		on.e.ParentID, on.e.Name, on.e.LocalOnly = cur.ParentID, cur.Name, false
 		on.e.ServerID, on.e.VersionID = cur.ServerID, cur.VersionID
+		on.e.Generated, on.e.Capture = cur.Generated, cur.Capture
 		on.e.CanWrite, on.e.CanUpload, on.e.CanDelete = cur.CanWrite, cur.CanUpload, cur.CanDelete
 		on.mu.Unlock()
 	}

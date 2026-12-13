@@ -41,6 +41,9 @@ func (u *upload) uploadedLocked() []driveapi.UploadedPart {
 func (s *Server) ticketLocked(u *upload, resumed bool) driveapi.UploadTicket {
 	t := driveapi.UploadTicket{UploadID: u.id, NodeID: u.nodeID, VersionID: u.versionID, Name: u.name, Method: u.method,
 		Resumed: resumed, ExpiresAt: u.expires, Uploaded: u.uploadedLocked()}
+	if n := s.nodes[u.nodeID]; n != nil && n.gen != nil && n.gen.writeBack == "capture" {
+		t.WriteBack = &driveapi.WriteBackOutcome{Mode: "capture"}
+	}
 	if u.method == driveapi.MethodSingle {
 		t.URL = s.partURLLocked(u, 1)
 		t.Headers = map[string]string{"Content-Type": u.mime, "If-None-Match": "*"}
@@ -108,6 +111,10 @@ func (s *Server) uploadStart(w http.ResponseWriter, r *http.Request) {
 		u.modifiedAt = &t
 	}
 	if existing := s.childByNameLocked(p.id, req.Name); existing != nil {
+		if existing.gen != nil && (existing.gen.writeBack != "capture" || req.BaseVersionID != "") {
+			fail(w, http.StatusForbidden, driveapi.CodeForbidden, "generated file is read-only", nil)
+			return
+		}
 		switch req.Conflict {
 		case driveapi.ConflictNewVersion:
 			if existing.kind != driveapi.KindFile {
@@ -333,6 +340,20 @@ func (s *Server) uploadComplete(w http.ResponseWriter, r *http.Request) {
 		s.nodes[n.id] = n
 	} else if u.base != "" && n.current() != nil && n.current().id != u.base {
 		fail(w, http.StatusConflict, driveapi.CodeVersionConflict, "the file changed", nil)
+		return
+	}
+	if n.gen != nil {
+		if n.gen.writeBack != "capture" {
+			fail(w, http.StatusForbidden, driveapi.CodeForbidden, "capture refused", nil)
+			return
+		}
+		n.gen.captured = content.bytes()
+		delete(s.uploads, u.id)
+		s.completed[u.id] = n.id
+		s.counts["capture.complete"]++
+		out := s.toAPILocked(n)
+		out.WriteBack = &driveapi.WriteBackOutcome{Mode: "capture", Recorded: true}
+		writeJSON(w, http.StatusOK, out)
 		return
 	}
 	mt := u.modifiedAt
