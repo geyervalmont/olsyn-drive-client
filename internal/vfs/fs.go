@@ -583,7 +583,7 @@ func (fs *FS) startListing(dir *index.Entry) *listCall {
 	go func() {
 		for {
 			var track bool
-			track, c.err = fs.fetchListing(ctx, dir.ID, dir.ServerID)
+			track, c.err = fs.fetchListing(ctx, dir.ID, dir.ServerID, dir.Generated && dir.Capture)
 			fs.mu.Lock()
 			if c.again && c.err == nil && ctx.Err() == nil {
 				c.again = false
@@ -608,9 +608,20 @@ func (fs *FS) startListing(dir *index.Entry) *listCall {
 // was on its way (a folder made, a file sent, moved in or out, renamed or
 // trashed just after the drive answered) is older than what the index
 // holds: it is skipped (see changedSince).
-func (fs *FS) fetchListing(ctx context.Context, id, sid string) (bool, error) {
+func (fs *FS) fetchListing(ctx context.Context, id, sid string, capture bool) (bool, error) {
 	before := fs.finished.Load()
 	kids, err := fs.api.AllChildren(ctx, sid)
+	// A capture folder can be empty while Drive probes the source. Retry
+	// before replacing the index so Explorer sees the files on first open.
+	// The caller's normal listing timeout still bounds foreground waits.
+	for delay := 125 * time.Millisecond; capture && err == nil && len(kids) == 0 && delay <= 500*time.Millisecond; delay *= 2 {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(delay):
+		}
+		kids, err = fs.api.AllChildren(ctx, sid)
+	}
 	if err != nil {
 		fs.noteErr(err)
 		if driveapi.IsNotFound(err) {

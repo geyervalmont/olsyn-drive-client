@@ -2,7 +2,9 @@ package vfs_test
 
 import (
 	"bytes"
+	"net/http"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -145,6 +147,27 @@ func TestGeneratedRebuildWhileOpen(t *testing.T) {
 
 // Transform rules can add sibling folders to an already indexed material
 // without any change event for the material itself.
+func TestColdCaptureFolder(t *testing.T) {
+	e := newEnv(t)
+	gen := e.fd.AddGeneratedFolder(e.fd.RootID(), "maps")
+	e.fd.SetWriteBack(gen, "capture")
+	e.fd.AddGeneratedFile(gen, "base_color.png", []byte("map"), true, 0, 0)
+	var calls atomic.Int32
+	e.fd.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/api/v1/nodes/"+gen+"/children" || calls.Add(1) != 1 {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[]}`))
+		return true
+	})
+	e.start()
+	defer e.stop()
+	if got := e.names("/maps"); got != "base_color.png" || calls.Load() != 2 {
+		t.Fatalf("first open returned %q after %d listings", got, calls.Load())
+	}
+}
+
 func TestGeneratedSiblingDiscoveryAfterUpgrade(t *testing.T) {
 	e := newEnv(t)
 	mat := e.fd.AddFolder(e.fd.RootID(), "Oak")
