@@ -48,7 +48,7 @@ type FS struct {
 	deleting map[string]int
 	inflight map[uint64]*running
 	listing  map[string]*listCall
-	// genListed: when each generated folder was last listed (this run).
+	// genListed: when each generated folder or its parent was last listed (this run).
 	genListed map[string]time.Time
 	state     State
 	subs      map[int]chan Event
@@ -485,7 +485,7 @@ func (fs *FS) ensureListed(ctx context.Context, dir *index.Entry) error {
 	}
 	listed := fs.idx.Listed(dir.ID)
 	stale := false
-	if listed && dir.Generated {
+	if listed && (dir.Generated || dir.HasGenerated) {
 		// the changes feed says nothing about generated files: a generated
 		// folder's listing is fetched again once it is a little old
 		fs.mu.Lock()
@@ -526,9 +526,10 @@ const generatedRefresh = 30 * time.Second
 // can fill in; folders are then listed again as they are used.
 // 2: generated files and folders.
 // 3: per-user capture hints on generated folders and their children.
+// 4: discover new rules on previously listed parents of generated folders.
 const (
 	metaIndexFormat = "index_format"
-	indexFormat     = "3"
+	indexFormat     = "4"
 )
 
 func (fs *FS) migrateIndex() error {
@@ -536,7 +537,31 @@ func (fs *FS) migrateIndex() error {
 		return nil
 	}
 	return fs.idx.Update(func(tx *index.Tx) error {
-		if err := tx.ForgetListings(); err != nil {
+		if tx.Meta(metaIndexFormat) == "3" {
+			// Only revalidate existing output parents. Preserve normal and offline listings.
+			parents := map[string]bool{}
+			if err := tx.All(func(e *index.Entry) error {
+				if e.Generated && e.IsDir() {
+					parents[e.ParentID] = true
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			for id := range parents {
+				p, err := tx.Get(id)
+				if errors.Is(err, index.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				p.HasGenerated = true
+				if err := tx.Put(p); err != nil {
+					return err
+				}
+			}
+		} else if err := tx.ForgetListings(); err != nil {
 			return err
 		}
 		return tx.SetMeta(metaIndexFormat, indexFormat)
@@ -557,14 +582,15 @@ func (fs *FS) startListing(dir *index.Entry) *listCall {
 	}
 	go func() {
 		for {
-			c.err = fs.fetchListing(ctx, dir.ID, dir.ServerID)
+			var track bool
+			track, c.err = fs.fetchListing(ctx, dir.ID, dir.ServerID)
 			fs.mu.Lock()
 			if c.again && c.err == nil && ctx.Err() == nil {
 				c.again = false
 				fs.mu.Unlock()
 				continue
 			}
-			if dir.Generated && c.err == nil {
+			if track && c.err == nil {
 				fs.genListed[dir.ID] = time.Now()
 			}
 			delete(fs.listing, dir.ID)
@@ -582,21 +608,23 @@ func (fs *FS) startListing(dir *index.Entry) *listCall {
 // was on its way (a folder made, a file sent, moved in or out, renamed or
 // trashed just after the drive answered) is older than what the index
 // holds: it is skipped (see changedSince).
-func (fs *FS) fetchListing(ctx context.Context, id, sid string) error {
+func (fs *FS) fetchListing(ctx context.Context, id, sid string) (bool, error) {
 	before := fs.finished.Load()
 	kids, err := fs.api.AllChildren(ctx, sid)
 	if err != nil {
 		fs.noteErr(err)
 		if driveapi.IsNotFound(err) {
-			return newErr(KindNotFound, "list", "", err)
+			return false, newErr(KindNotFound, "list", "", err)
 		}
-		return err
+		return false, err
 	}
 	fs.noteOK()
 	fs.treeMu.Lock()
 	defer fs.treeMu.Unlock()
-	return fs.idx.Update(func(tx *index.Tx) error {
-		if _, err := tx.Get(id); err != nil {
+	var track bool
+	err = fs.idx.Update(func(tx *index.Tx) error {
+		parent, err := tx.Get(id)
+		if err != nil {
 			return nil // removed meanwhile
 		}
 		existing, err := tx.Children(id)
@@ -604,7 +632,11 @@ func (fs *FS) fetchListing(ctx context.Context, id, sid string) error {
 			return err
 		}
 		seen := map[string]bool{}
+		hasGenerated := false
 		for i := range kids {
+			if !hasGenerated && !parent.Generated && kids[i].IsDir() {
+				_, hasGenerated = kids[i].GeneratedInfo()
+			}
 			seen[kids[i].ID] = true
 			if fs.changedSince(kids[i].ID, before) {
 				continue
@@ -621,8 +653,16 @@ func (fs *FS) fetchListing(ctx context.Context, id, sid string) error {
 				return err
 			}
 		}
+		track = parent.Generated || hasGenerated
+		if parent.HasGenerated != hasGenerated {
+			parent.HasGenerated = hasGenerated
+			if err := tx.Put(parent); err != nil {
+				return err
+			}
+		}
 		return tx.SetListed(id, true)
 	})
+	return track, err
 }
 
 // touchedKeep is how long a node's last change is remembered for
