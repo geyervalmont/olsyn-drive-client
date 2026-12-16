@@ -76,13 +76,16 @@ func (on *openNode) hasLocalChanges() bool {
 
 // Handle is one open of a file or folder.
 type Handle struct {
-	fs      *FS
-	node    *openNode
-	path    string
-	access  Access
-	share   Share
-	isDir   bool
-	lastEnd int64
+	fs   *FS
+	node *openNode
+	// A rebuilt read-only output can have several generations open.
+	// Share checks and cleanup stay on node across all generations.
+	generation *openNode
+	path       string
+	access     Access
+	share      Share
+	isDir      bool
+	lastEnd    int64
 
 	mu            sync.Mutex
 	deleteOnClose bool
@@ -101,6 +104,17 @@ func shareConflict(a Access, as Share, b Access, bs Share) bool {
 		(b&AccessRead != 0 && as&ShareRead == 0) ||
 		(b&AccessWrite != 0 && as&ShareWrite == 0) ||
 		(b&AccessDelete != 0 && as&ShareDelete == 0)
+}
+
+func immutableOutput(e *index.Entry) bool {
+	return e.Generated && !e.Capture && !e.IsDir() && e.ContentKey == ""
+}
+
+func (h *Handle) reader() *openNode {
+	if h.generation != nil {
+		return h.generation
+	}
+	return h.node
 }
 
 func (fs *FS) attach(e *index.Entry, path string, access Access, share Share) (*Handle, error) {
@@ -125,6 +139,9 @@ func (fs *FS) attach(e *index.Entry, path string, access Access, share Share) (*
 		}
 	}
 	h := &Handle{fs: fs, node: on, path: path, access: access, share: share, isDir: e.IsDir()}
+	if immutableOutput(e) && immutableOutput(&on.e) && e.VersionID != on.e.VersionID {
+		h.generation = &openNode{id: e.ID, e: *e}
+	}
 	on.handles[h] = struct{}{}
 	return h, nil
 }
@@ -310,7 +327,7 @@ func (fs *FS) durable(ctx context.Context, what, path string) error {
 
 // Info returns the open file's current state.
 func (h *Handle) Info() Info {
-	e := h.node.snapshot()
+	e := h.reader().snapshot()
 	return h.fs.info(&e)
 }
 
@@ -335,7 +352,7 @@ func (h *Handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, newErr(KindInvalid, "read", h.path, nil)
 	}
-	on := h.node
+	on := h.reader()
 	on.mu.Lock()
 	e := on.e
 	src := on.content
@@ -378,7 +395,7 @@ func (h *Handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 
 // cleanContent opens the cache entry of the drive version for reading.
 func (h *Handle) cleanContent() (*cache.Handle, error) {
-	on := h.node
+	on := h.reader()
 	on.mu.Lock()
 	defer on.mu.Unlock()
 	if on.content != nil {
@@ -917,6 +934,14 @@ func (h *Handle) Close() error {
 		delete(fs.open, on.id)
 	}
 	fs.mu.Unlock()
+	if gen := h.generation; gen != nil {
+		gen.mu.Lock()
+		if gen.clean != nil {
+			_ = gen.clean.Close()
+			gen.clean = nil
+		}
+		gen.mu.Unlock()
+	}
 	if last {
 		on.mu.Lock()
 		if on.content != nil {
