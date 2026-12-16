@@ -506,7 +506,13 @@ func (fs *FS) ensureListed(ctx context.Context, dir *index.Entry) error {
 		return newErr(KindOffline, "list", dir.Name, nil)
 	}
 	call := fs.startListing(dir)
-	t := time.NewTimer(fs.cfg.ListTimeout)
+	wait := fs.cfg.ListTimeout
+	if dir.Generated && dir.Capture {
+		// Source discovery can span several requests on a cold open.
+		// Leave the normal folder timeout unchanged.
+		wait = max(wait, 6*time.Second)
+	}
+	t := time.NewTimer(wait)
 	defer t.Stop()
 	select {
 	case <-call.done:
@@ -613,8 +619,8 @@ func (fs *FS) fetchListing(ctx context.Context, id, sid string, capture bool) (b
 	kids, err := fs.api.AllChildren(ctx, sid)
 	// A capture folder can be empty while Drive probes the source. Retry
 	// before replacing the index so Explorer sees the files on first open.
-	// The caller's normal listing timeout still bounds foreground waits.
-	for delay := 125 * time.Millisecond; capture && err == nil && len(kids) == 0 && delay <= 500*time.Millisecond; delay *= 2 {
+	// The caller still bounds foreground waits.
+	for delay := 125 * time.Millisecond; capture && err == nil && len(kids) == 0 && delay <= time.Second; delay *= 2 {
 		select {
 		case <-ctx.Done():
 			return false, ctx.Err()

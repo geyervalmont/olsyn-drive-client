@@ -157,6 +157,9 @@ func TestColdCaptureFolder(t *testing.T) {
 		if r.URL.Path != "/api/v1/nodes/"+gen+"/children" || calls.Add(1) != 1 {
 			return false
 		}
+		// The retry must fit even if the first request takes most of
+		// the default two-second listing budget.
+		time.Sleep(1950 * time.Millisecond)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"items":[]}`))
 		return true
