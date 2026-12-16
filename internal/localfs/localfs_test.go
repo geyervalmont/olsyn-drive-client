@@ -104,7 +104,19 @@ func TestWalk(t *testing.T) {
 	}, func(s Skip) { skips = append(skips, s) })
 	must(err)
 	slices.Sort(got)
-	if !slices.Equal(got, []string{"Models/tower.ifc", "Plans/level-3.pdf"}) {
+	// On a case-sensitive volume both entries exist and ReadDir sorts
+	// uppercase first. On a case-insensitive volume the first spelling survives.
+	lower, upper := "Plans/level-3.pdf", "Plans/LEVEL-3.PDF"
+	lo, err := os.Stat(filepath.Join(root, lower))
+	must(err)
+	hi, err := os.Stat(filepath.Join(root, upper))
+	must(err)
+	caseSensitive := !os.SameFile(lo, hi)
+	want := lower
+	if caseSensitive {
+		want = upper
+	}
+	if !slices.Equal(got, []string{"Models/tower.ifc", want}) {
 		t.Fatalf("walk: %v", got)
 	}
 	reasons := map[string]string{}
@@ -117,11 +129,7 @@ func TestWalk(t *testing.T) {
 	if runtime.GOOS != "windows" && (reasons["escape"] == "" || reasons["Plans/secret.txt"] == "") {
 		t.Errorf("links not reported: %v", reasons)
 	}
-	caseSensitive := false
-	if des, _ := os.ReadDir(filepath.Join(root, "Plans")); len(des) == 5 { // level-3.pdf and LEVEL-3.PDF both there
-		caseSensitive = true
-	}
-	if caseSensitive && (reasons["Plans/level-3.pdf"] != "" || !strings.Contains(reasons["Plans/LEVEL-3.PDF"], "upper/lower case")) {
+	if caseSensitive && (reasons[upper] != "" || !strings.Contains(reasons[lower], "upper/lower case")) {
 		t.Errorf("case clash not reported: %v", reasons)
 	}
 	var notLocal int
