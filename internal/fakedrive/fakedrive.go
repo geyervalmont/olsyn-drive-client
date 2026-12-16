@@ -138,9 +138,11 @@ type node struct {
 // generated is a generated entry. A file's bytes exist once built; until
 // then the listing shows estimate as its size. A read builds it.
 type generated struct {
-	data     []byte
-	built    bool
-	estimate int64
+	writeBack string
+	captured  []byte
+	data      []byte
+	built     bool
+	estimate  int64
 	// busy answers that many reads with 503 and Retry-After before building.
 	busy int
 }
@@ -350,6 +352,20 @@ func (s *Server) AddGeneratedFile(parentID, name string, data []byte, built bool
 	n := s.addNodeLocked(parentID, driveapi.KindFile, name)
 	n.gen = &generated{data: data, built: built, estimate: estimate, busy: busy}
 	return n.id
+}
+
+// SetWriteBack sets the generated hint on a test entry.
+func (s *Server) SetWriteBack(id, mode string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nodes[id].gen.writeBack = mode
+}
+
+// Captured reports the last edit submitted for an output without changing it.
+func (s *Server) Captured(id string) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]byte(nil), s.nodes[id].gen.captured...)
 }
 
 // RebuildGenerated gives a generated file other bytes, as when its source changed.
@@ -993,7 +1009,7 @@ func (s *Server) toAPILocked(n *node) driveapi.Node {
 		if isFile && !n.gen.built {
 			state = "not_built"
 		}
-		out.Generated, _ = json.Marshal(map[string]any{"path": n.name, "result_key": key, "built": isFile && n.gen.built,
+		out.Generated, _ = json.Marshal(map[string]any{"path": n.name, "result_key": key, "write_back": n.gen.writeBack, "built": isFile && n.gen.built,
 			"size_exact": isFile && n.gen.built, "state": state, "binding_name": "Test outputs"})
 	}
 	if v := n.current(); v != nil {

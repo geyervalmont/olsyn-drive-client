@@ -42,8 +42,16 @@ type UploadedPart struct {
 	Size   int64  `json:"size"`
 }
 
+// WriteBackOutcome distinguishes a held change from an ordinary version.
+type WriteBackOutcome struct {
+	Mode     string `json:"mode"`
+	Recorded bool   `json:"recorded"`
+	Reason   string `json:"reason"`
+}
+
 // UploadTicket is the answer to starting (or resuming) an upload.
 type UploadTicket struct {
+	WriteBack *WriteBackOutcome `json:"write_back,omitempty"`
 	UploadID  string            `json:"upload_id"`
 	NodeID    string            `json:"node_id"`
 	VersionID string            `json:"version_id"`

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -189,7 +190,7 @@ func (fs *FS) openExisting(ctx context.Context, e *index.Entry, path string, fl 
 	case !e.IsDir() && (fl.Access&AccessWrite != 0 || fl.Truncate) && !canModify(e):
 		return nil, newErr(KindAccessDenied, "open", path, nil)
 	}
-	if !e.IsDir() && e.VersionID == driveapi.GeneratedUnbuilt && e.ContentKey == "" && fl.Access&AccessRead != 0 {
+	if !e.IsDir() && e.VersionID == driveapi.GeneratedUnbuilt && e.ContentKey == "" && (fl.Access&AccessRead != 0 || (canCapture(e) && !fl.Truncate)) {
 		// a generated file not built yet: its listed size is an estimate,
 		// and the application learns the size when it opens the file
 		var err error
@@ -211,13 +212,17 @@ func (fs *FS) openExisting(ctx context.Context, e *index.Entry, path string, fl 
 }
 
 func (fs *FS) create(ctx context.Context, parent *index.Entry, name, path string, fl OpenFlags) (*Handle, error) {
-	if !canCreateIn(parent) {
+	// An editor may stage a sibling for atomic replacement. These bytes
+	// stay local until renamed over an existing capture-enabled output.
+	temp := canCapture(parent) && !fl.Directory && (isSaveTemp(name) ||
+		strings.HasSuffix(strings.ToLower(name), ".tmp") || strings.HasSuffix(strings.ToLower(name), ".temp"))
+	if !temp && !canCreateIn(parent) {
 		return nil, newErr(KindAccessDenied, "create", path, nil)
 	}
 	now := time.Now().UTC()
 	e := &index.Entry{ID: newLocalID("l-"), ParentID: parent.ID, Name: name, Kind: index.KindFile,
 		MTime: now, Created: now, CanWrite: true, CanUpload: true, CanDelete: true,
-		LocalOnly: parent.LocalOnly || IsJunk(name), Attrs: fl.Attrs}
+		LocalOnly: temp || parent.LocalOnly || IsJunk(name), Attrs: fl.Attrs}
 	var content *cache.Handle
 	if fl.Directory {
 		e.Kind = index.KindFolder
@@ -789,7 +794,7 @@ func (h *Handle) Cleanup(ctx context.Context, del bool) error {
 	}
 	fs.mu.Unlock()
 	on.mu.Lock()
-	if del {
+	if del && !on.e.Generated {
 		on.doomed = true
 	}
 	doomed := on.doomed
@@ -863,7 +868,7 @@ func (fs *FS) commit(on *openNode, path string) error {
 		case written:
 			err = fs.queue(journal.Op{Kind: journal.OpUpload, NodeID: cur.ID, ParentID: cur.ParentID, Name: cur.Name,
 				ContentKey: cur.ContentKey, Size: cur.Size, MTime: cur.MTime, CRC: crc})
-		case timesSet:
+		case timesSet && !cur.Generated:
 			err = fs.queue(journal.Op{Kind: journal.OpSetTime, NodeID: cur.ID, ParentID: cur.ParentID, Name: cur.Name, MTime: cur.MTime})
 		}
 	}
@@ -1175,7 +1180,7 @@ func (fs *FS) Rename(ctx context.Context, from, to string, replace bool) error {
 	if !validName(name) {
 		return newErr(KindInvalidName, "rename", to, nil)
 	}
-	if !src.LocalOnly && !canModify(src) {
+	if src.Generated || (!src.LocalOnly && !canModify(src)) {
 		return newErr(KindAccessDenied, "rename", from, nil)
 	}
 	if dst.ID != src.ParentID && !canCreateIn(dst) {
@@ -1210,13 +1215,17 @@ func (fs *FS) Rename(ctx context.Context, from, to string, replace bool) error {
 		}
 		fs.mu.Lock()
 		on := fs.open[ex.ID]
-		fs.mu.Unlock()
 		if on != nil {
 			for o := range on.handles {
 				if !o.isCleaned() {
+					fs.mu.Unlock()
 					return newErr(KindAccessDenied, "rename", to, errors.New("the file being replaced is open"))
 				}
 			}
+		}
+		fs.mu.Unlock()
+		if dst.Generated && (!newFile || !src.LocalOnly || !canCapture(dst) || !canCapture(ex) || fs.isPending(ex.ID)) {
+			return newErr(KindAccessDenied, "rename", to, nil)
 		}
 		if newFile && ex.ServerID != "" && !ex.LocalOnly && canModify(ex) {
 			adopt = ex
@@ -1228,6 +1237,8 @@ func (fs *FS) Rename(ctx context.Context, from, to string, replace bool) error {
 				return err
 			}
 		}
+	} else if dst.Generated {
+		return newErr(KindAccessDenied, "rename", to, nil)
 	} else if newFile {
 		adopt, displacedSeq = fs.takeDisplaced(dst.ID, name)
 	}

@@ -49,6 +49,21 @@ While builds are unsigned, a person sees this:
 - Where Smart App Control is on, Windows blocks unsigned programs however they arrive: the installer cannot run
   there until builds are signed. The script then fails with the installer's error and exit code 1.
 
+## Saving a generated texture
+
+When a generated folder and file both allow capture for your account, you can
+save over the existing file in the mounted drive. Editors can also write a
+sibling temporary file (for example, `Photoshop-4821.tmp`) and replace the
+original. Temporary files stay on this PC. Creating other files or folders,
+moving the original, and deleting it remain unavailable.
+
+A completed transfer means Drive received your change for processing. The
+generated file still shows the published version until its owner applies the
+edit and the transform runs again. Capture accepts nonempty files up to 32 MiB,
+or a smaller limit set by the folder owner. If a submission is refused, use
+**Save a copy** in the desktop client to recover the local edit before discarding
+it. Read-only and signal-only outputs stay read-only.
+
 ## Build
 
     make        # dist/windows-amd64/olsyn-drive.exe (needs Go and Node)

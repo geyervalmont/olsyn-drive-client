@@ -56,6 +56,8 @@ type Entry struct {
 	// Generated marks a file or folder the drive computes (previews,
 	// converted textures): read-only, and absent from the changes feed.
 	Generated bool `json:"gen,omitempty"`
+	// Capture allows a submitted edit, never a move, delete or new version.
+	Capture bool `json:"capture,omitempty"`
 	// Attributes kept for the OS only (hidden, read-only, …), never sent.
 	Attrs uint32 `json:"attrs,omitempty"`
 	// LocalOnly marks junk the OS made (Thumbs.db, ~$ lock files, …): it

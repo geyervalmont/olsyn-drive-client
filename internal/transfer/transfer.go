@@ -33,6 +33,9 @@ type Engine interface {
 
 // UploadRequest describes one upload.
 type UploadRequest struct {
+	// CaptureID restricts this upload to a capture ticket for the given
+	// virtual file. A normal upload must not be used as a fallback.
+	CaptureID string
 	// TransferID names the transfer in events (e.g. the journal sequence).
 	TransferID string
 	ParentID   string // drive id of the folder

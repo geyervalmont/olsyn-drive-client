@@ -224,6 +224,10 @@ func (s *Simple) uploadOnce(ctx context.Context, req UploadRequest, uploadID, su
 	if err != nil {
 		return nil, err
 	}
+	if req.CaptureID != "" && (tk.WriteBack == nil || tk.WriteBack.Mode != "capture" || tk.NodeID != req.CaptureID || tk.Method != driveapi.MethodSingle) {
+		_ = s.api.AbortUpload(ctx, tk.UploadID)
+		return nil, &driveapi.Error{Op: "capture", Status: 403, Code: driveapi.CodeForbidden, Message: "The drive did not offer capture for this output."}
+	}
 	if req.OnSession != nil {
 		req.OnSession(tk.UploadID)
 	}

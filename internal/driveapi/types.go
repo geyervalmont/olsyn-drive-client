@@ -36,6 +36,9 @@ type Node struct {
 	Target         json.RawMessage `json:"target,omitempty"`
 	Archive        json.RawMessage `json:"archive,omitempty"`
 	Generated      json.RawMessage `json:"generated,omitempty"`
+
+	// WriteBack appears only in the response to a generated upload.
+	WriteBack *WriteBackOutcome `json:"write_back,omitempty"`
 }
 
 // IsDir reports a folder.
@@ -62,6 +65,7 @@ func (n *Node) MTime() time.Time {
 // folder the drive computes from other files (previews, converted textures).
 // Generated files have no versions.
 type GeneratedInfo struct {
+	WriteBack string `json:"write_back,omitempty"`
 	// ResultKey names the built bytes; it changes when they do. "" until built.
 	ResultKey string `json:"result_key"`
 	Built     bool   `json:"built"`
