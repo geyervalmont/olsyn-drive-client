@@ -105,3 +105,40 @@ func TestGeneratedFilesRead(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// A renderer can keep a texture open across a rebuild. A second open must
+// see the new listing, while the original reader retains its cached bytes.
+func TestGeneratedRebuildWhileOpen(t *testing.T) {
+	e := newEnv(t)
+	dir := e.fd.AddGeneratedFolder(e.fd.RootID(), "revit-2048")
+	old, next := payload(4096, 1), payload(6144, 2)
+	id := e.fd.AddGeneratedFile(dir, "color.jpg", old, true, 0, 0)
+	e.start()
+	defer e.stop()
+	ctx := ctxT(t)
+	const path = "/revit-2048/color.jpg"
+	h, err := e.fs.Open(ctx, path, vfs.OpenFlags{Access: vfs.AccessRead, Share: vfs.ShareAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	checkOld := func() {
+		t.Helper()
+		got := make([]byte, len(old))
+		if _, err := h.ReadAt(ctx, got, 0); err != nil || !bytes.Equal(got, old) || h.Info().Size != int64(len(old)) {
+			t.Fatalf("original open lost its snapshot: %v", err)
+		}
+	}
+	checkOld()
+	e.fd.RebuildGenerated(id, next)
+	if err := e.idx.Update(func(tx *index.Tx) error { return tx.SetListed(dir, false) }); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := e.fs.Stat(ctx, path); err != nil || st.Size != int64(len(next)) {
+		t.Fatalf("stale size %d: %v", st.Size, err)
+	}
+	if got, err := e.readFile(path); err != nil || !bytes.Equal(got, next) {
+		t.Fatalf("reopened %d bytes: %v", len(got), err)
+	}
+	checkOld()
+}

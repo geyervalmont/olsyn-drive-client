@@ -491,20 +491,19 @@ func (fs *FS) ensureListed(ctx context.Context, dir *index.Entry) error {
 		fs.mu.Lock()
 		at, ok := fs.genListed[dir.ID]
 		fs.mu.Unlock()
-		stale = !ok || time.Since(at) > generatedRefresh
+		ttl := generatedRefresh
+		// Active editors and renderers reopen these paths during the short
+		// verification window after a rebuild. Only re-list on demand.
+		if dir.Capture || strings.HasPrefix(dir.Name, "revit-") || dir.Name == "preview" {
+			ttl = 4 * time.Second
+		}
+		stale = !ok || time.Since(at) > ttl
 	}
 	if listed && (!stale || fs.offline()) {
 		return nil
 	}
 	if fs.offline() {
 		return newErr(KindOffline, "list", dir.Name, nil)
-	}
-	if dir.Generated {
-		defer func() {
-			fs.mu.Lock()
-			fs.genListed[dir.ID] = time.Now()
-			fs.mu.Unlock()
-		}()
 	}
 	call := fs.startListing(dir)
 	t := time.NewTimer(fs.cfg.ListTimeout)
@@ -564,6 +563,9 @@ func (fs *FS) startListing(dir *index.Entry) *listCall {
 				c.again = false
 				fs.mu.Unlock()
 				continue
+			}
+			if dir.Generated && c.err == nil {
+				fs.genListed[dir.ID] = time.Now()
 			}
 			delete(fs.listing, dir.ID)
 			fs.mu.Unlock()
@@ -784,7 +786,7 @@ func (fs *FS) info(e *index.Entry) Info {
 	on := fs.open[e.ID]
 	pending := fs.pending[e.ID] > 0
 	fs.mu.Unlock()
-	if on != nil {
+	if on != nil && !immutableOutput(e) {
 		cur := on.snapshot()
 		cur.Attrs = e.Attrs | cur.Attrs
 		e = &cur
