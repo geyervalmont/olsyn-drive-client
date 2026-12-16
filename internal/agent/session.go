@@ -652,6 +652,9 @@ func (a *Agent) doMount(ctx context.Context) {
 		a.mount = Mount{State: MountFailed, Letter: letterPtr(letter), Error: &Problem{"mount_failed", "The drive could not be connected as " + letter + ": " + err.Error()}}
 	} else {
 		a.mount = Mount{State: MountMounted, Letter: letterPtr(letter), Path: path}
+		if pub, ok := a.opts.Mounter.(interface{ PublishMount(Account, string) }); ok && a.account != nil {
+			pub.PublishMount(*a.account, path)
+		}
 	}
 	a.mu.Unlock()
 	if err != nil {

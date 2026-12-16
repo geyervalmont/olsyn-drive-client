@@ -113,6 +113,7 @@ func (m *mounter) Unmount(ctx context.Context, force bool) error {
 		m.unmount()
 		m.unmount = nil
 	}
+	m.PublishMount(agent.Account{}, "")
 	m.core.SetMountDir("")
 	return nil
 }
