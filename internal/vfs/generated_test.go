@@ -142,3 +142,61 @@ func TestGeneratedRebuildWhileOpen(t *testing.T) {
 	}
 	checkOld()
 }
+
+// Transform rules can add sibling folders to an already indexed material
+// without any change event for the material itself.
+func TestGeneratedSiblingDiscoveryAfterUpgrade(t *testing.T) {
+	e := newEnv(t)
+	mat := e.fd.AddFolder(e.fd.RootID(), "Oak")
+	e.fd.AddGeneratedFolder(mat, "preview")
+	e.start()
+	ctx := ctxT(t)
+	if _, err := e.fs.Stat(ctx, "/Oak/preview"); err != nil {
+		t.Fatal(err)
+	}
+	e.stop()
+	idx, err := index.Open(filepath.Join(e.dir, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.Update(func(tx *index.Tx) error {
+		p, err := tx.Get(mat)
+		if err != nil {
+			return err
+		}
+		if !p.HasGenerated {
+			t.Fatal("missing output parent marker")
+		}
+		p.HasGenerated = false
+		if err := tx.Put(p); err != nil {
+			return err
+		}
+		return tx.SetMeta("index_format", "3")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.Close(); err != nil {
+		t.Fatal(err)
+	}
+	gen := e.fd.AddGeneratedFolder(mat, "maps")
+	e.fd.SetWriteBack(gen, "capture")
+	e.start()
+	defer e.stop()
+	parent, err := e.idx.Get(mat)
+	if err != nil || !parent.HasGenerated {
+		t.Fatalf("output parent migration: %+v %v", parent, err)
+	}
+	if _, err := e.fs.Stat(ctx, "/Oak/maps"); err != nil {
+		t.Fatal(err)
+	}
+	before := e.fd.Count("children")
+	for range 3 {
+		st, err := e.fs.Stat(ctx, "/Oak/maps")
+		if err != nil || !st.IsDir || st.ReadOnly {
+			t.Fatalf("new maps folder: %+v %v", st, err)
+		}
+	}
+	if got := e.fd.Count("children") - before; got != 0 {
+		t.Fatalf("repeated lookups made %d extra listings", got)
+	}
+}

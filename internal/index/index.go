@@ -56,6 +56,9 @@ type Entry struct {
 	// Generated marks a file or folder the drive computes (previews,
 	// converted textures): read-only, and absent from the changes feed.
 	Generated bool `json:"gen,omitempty"`
+	// HasGenerated marks a real folder containing virtual outputs. Rules
+	// can change those children without producing any file change events.
+	HasGenerated bool `json:"hasgen,omitempty"`
 	// Capture allows a submitted edit, never a move, delete or new version.
 	Capture bool `json:"capture,omitempty"`
 	// Attributes kept for the OS only (hidden, read-only, …), never sent.
